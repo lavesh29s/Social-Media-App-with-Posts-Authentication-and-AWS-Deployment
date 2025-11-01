@@ -1,0 +1,292 @@
+{
+  "name": "social-media-backend",
+  "version": "1.0.0",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "nodemon index.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cors": "^2.8.5",
+    "dotenv": "^16.3.1",
+    "express": "^4.18.2",
+    "jsonwebtoken": "^9.0.0",
+    "mongoose": "^7.5.0",
+    "multer": "^1.4.5"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.1"
+  }
+}
+PORT=5000
+MONGO_URI=mongodb://localhost:27017/socialapp
+JWT_SECRET=your_jwt_secret_key
+const mongoose = require('mongoose');
+const bcrypt = require('bcryptjs');
+
+const userSchema = new mongoose.Schema({
+  username: { type: String, required: true, unique: true },
+  email: { type: String, required: true, unique: true },
+  password: { type: String, required: true },
+}, { timestamps: true });
+
+// Hash password before saving
+userSchema.pre('save', async function(next) {
+  if (!this.isModified('password')) return next();
+  this.password = await bcrypt.hash(this.password, 10);
+  next();
+});
+
+// Compare password
+userSchema.methods.comparePassword = function(password) {
+  return bcrypt.compare(password, this.password);
+}
+
+module.exports = mongoose.model('User', userSchema);
+const mongoose = require('mongoose');
+
+const postSchema = new mongoose.Schema({
+  author: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  content: { type: String, required: true },
+  image: { type: String },
+  likes: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }]
+}, { timestamps: true });
+
+module.exports = mongoose.model('Post', postSchema);
+const mongoose = require('mongoose');
+
+const commentSchema = new mongoose.Schema({
+  post: { type: mongoose.Schema.Types.ObjectId, ref: 'Post', required: true },
+  author: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  content: { type: String, required: true }
+}, { timestamps: true });
+
+module.exports = mongoose.model('Comment', commentSchema);
+const jwt = require('jsonwebtoken');
+const dotenv = require('dotenv');
+dotenv.config();
+
+function auth(req, res, next) {
+  const token = req.header('Authorization')?.split(' ')[1];
+  if (!token) return res.status(401).json({ message: 'Access Denied' });
+
+  try {
+    const verified = jwt.verify(token, process.env.JWT_SECRET);
+    req.user = verified;
+    next();
+  } catch(err) {
+    res.status(400).json({ message: 'Invalid Token' });
+  }
+}
+
+module.exports = auth;
+const express = require('express');
+const router = express.Router();
+const User = require('../models/User');
+const jwt = require('jsonwebtoken');
+const auth = require('../middleware/auth');
+const dotenv = require('dotenv');
+dotenv.config();
+
+// Register
+router.post('/register', async (req, res) => {
+  const { username, email, password } = req.body;
+  try {
+    const user = new User({ username, email, password });
+    await user.save();
+    const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET);
+    res.json({ token, user: { id: user._id, username, email } });
+  } catch(err) {
+    res.status(400).json({ message: err.message });
+  }
+});
+
+// Login
+router.post('/login', async (req, res) => {
+  const { email, password } = req.body;
+  try {
+    const user = await User.findOne({ email });
+    if (!user) return res.status(400).json({ message: 'User not found' });
+    const valid = await user.comparePassword(password);
+    if (!valid) return res.status(400).json({ message: 'Invalid password' });
+    const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET);
+    res.json({ token, user: { id: user._id, username: user.username, email } });
+  } catch(err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+module.exports = router;
+const express = require('express');
+const router = express.Router();
+const Post = require('../models/Post');
+const auth = require('../middleware/auth');
+const multer = require('multer');
+const upload = multer({ dest: 'uploads/' }); // simple file storage
+
+// Create post
+router.post('/', auth, upload.single('image'), async (req, res) => {
+  const post = new Post({
+    author: req.user.id,
+    content: req.body.content,
+    image: req.file?.path
+  });
+  await post.save();
+  res.json(post);
+});
+
+// Get all posts
+router.get('/', async (req, res) => {
+  const posts = await Post.find().populate('author', 'username email').sort({ createdAt: -1 });
+  res.json(posts);
+});
+
+// Like/unlike post
+router.put('/like/:id', auth, async (req, res) => {
+  const post = await Post.findById(req.params.id);
+  if (!post) return res.status(404).json({ message: 'Post not found' });
+  
+  const index = post.likes.indexOf(req.user.id);
+  if (index === -1) post.likes.push(req.user.id);
+  else post.likes.splice(index, 1);
+  
+  await post.save();
+  res.json(post);
+});
+
+// Delete post
+router.delete('/:id', auth, async (req, res) => {
+  const post = await Post.findById(req.params.id);
+  if (!post) return res.status(404).json({ message: 'Post not found' });
+  if (post.author.toString() !== req.user.id) return res.status(403).json({ message: 'Unauthorized' });
+  await post.remove();
+  res.json({ message: 'Post deleted' });
+});
+
+module.exports = router;
+const express = require('express');
+const router = express.Router();
+const Post = require('../models/Post');
+const auth = require('../middleware/auth');
+const multer = require('multer');
+const upload = multer({ dest: 'uploads/' }); // simple file storage
+
+// Create post
+router.post('/', auth, upload.single('image'), async (req, res) => {
+  const post = new Post({
+    author: req.user.id,
+    content: req.body.content,
+    image: req.file?.path
+  });
+  await post.save();
+  res.json(post);
+});
+
+// Get all posts
+router.get('/', async (req, res) => {
+  const posts = await Post.find().populate('author', 'username email').sort({ createdAt: -1 });
+  res.json(posts);
+});
+
+// Like/unlike post
+router.put('/like/:id', auth, async (req, res) => {
+  const post = await Post.findById(req.params.id);
+  if (!post) return res.status(404).json({ message: 'Post not found' });
+  
+  const index = post.likes.indexOf(req.user.id);
+  if (index === -1) post.likes.push(req.user.id);
+  else post.likes.splice(index, 1);
+  
+  await post.save();
+  res.json(post);
+});
+
+// Delete post
+router.delete('/:id', auth, async (req, res) => {
+  const post = await Post.findById(req.params.id);
+  if (!post) return res.status(404).json({ message: 'Post not found' });
+  if (post.author.toString() !== req.user.id) return res.status(403).json({ message: 'Unauthorized' });
+  await post.remove();
+  res.json({ message: 'Post deleted' });
+});
+
+module.exports = router;
+const express = require('express');
+const router = express.Router();
+const Comment = require('../models/Comment');
+const auth = require('../middleware/auth');
+
+// Add comment
+router.post('/:postId', auth, async (req, res) => {
+  const comment = new Comment({
+    post: req.params.postId,
+    author: req.user.id,
+    content: req.body.content
+  });
+  await comment.save();
+  res.json(comment);
+});
+
+// Get comments for a post
+router.get('/:postId', async (req, res) => {
+  const comments = await Comment.find({ post: req.params.postId })
+    .populate('author', 'username email')
+    .sort({ createdAt: -1 });
+  res.json(comments);
+});
+
+module.exports = router;
+const express = require('express');
+const mongoose = require('mongoose');
+const dotenv = require('dotenv');
+const cors = require('cors');
+const path = require('path');
+
+dotenv.config();
+const app = express();
+app.use(cors());
+app.use(express.json());
+app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+
+app.use('/api/auth', require('./routes/auth'));
+app.use('/api/posts', require('./routes/posts'));
+app.use('/api/comments', require('./routes/comments'));
+
+mongoose.connect(process.env.MONGO_URI, {
+  useNewUrlParser: true,
+  useUnifiedTopology: true
+})
+.then(() => console.log('MongoDB connected'))
+.catch(err => console.error(err));
+
+const PORT = process.env.PORT || 5000;
+app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+import { useState } from 'react';
+import axios from 'axios';
+
+export default function PostForm({ fetchPosts }) {
+  const [content, setContent] = useState('');
+  const [image, setImage] = useState(null);
+
+  const handleSubmit = async e => {
+    e.preventDefault();
+    const formData = new FormData();
+    formData.append('content', content);
+    if (image) formData.append('image', image);
+
+    await axios.post('http://localhost:5000/api/posts', formData, {
+      headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+    });
+    setContent('');
+    setImage(null);
+    fetchPosts();
+  }
+
+  return (
+    <form onSubmit={handleSubmit}>
+      <textarea value={content} onChange={e => setContent(e.target.value)} placeholder="What's on your mind?" />
+      <input type="file" onChange={e => setImage(e.target.files[0])} />
+      <button type="submit">Post</button>
+    </form>
+  );
+}
